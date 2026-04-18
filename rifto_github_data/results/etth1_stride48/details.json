@@ -1,0 +1,190 @@
+{
+  "raw": {
+    "mse": 3.5813822746276855,
+    "mae": 1.3904218673706055,
+    "smape": 0.16120806336402893,
+    "predictions_shape": [
+      13,
+      96
+    ],
+    "selected_spec": {
+      "missing": "ffill",
+      "outlier": "none",
+      "smooth": "none",
+      "diff": 0,
+      "norm": "none"
+    }
+  },
+  "fixed_robust": {
+    "mse": 7.566706657409668,
+    "mae": 2.1139867305755615,
+    "smape": 0.23880058526992798,
+    "predictions_shape": [
+      13,
+      96
+    ],
+    "selected_spec": {
+      "missing": "linear",
+      "outlier": "mad_clip",
+      "smooth": "ewma",
+      "diff": 0,
+      "norm": "robust"
+    }
+  },
+  "tato_global": {
+    "mse": 4.243069648742676,
+    "mae": 1.4860436916351318,
+    "smape": 0.17082183063030243,
+    "predictions_shape": [
+      13,
+      96
+    ],
+    "selected_spec": {
+      "missing": "ffill",
+      "outlier": "mad_clip",
+      "smooth": "none",
+      "diff": 0,
+      "norm": "robust"
+    }
+  },
+  "rifto": {
+    "mse": 4.297359943389893,
+    "mae": 1.4845311641693115,
+    "smape": 0.17031227052211761,
+    "predictions_shape": [
+      13,
+      96
+    ],
+    "cluster_specs": {
+      "(2, 1, 0)": {
+        "missing": "ffill",
+        "outlier": "mad_clip",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      },
+      "(0, 1, 0)": {
+        "missing": "ffill",
+        "outlier": "mad_clip",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      },
+      "(1, 0, 0)": {
+        "missing": "linear",
+        "outlier": "none",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      },
+      "(2, 0, 0)": {
+        "missing": "ffill",
+        "outlier": "mad_clip",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      }
+    },
+    "global_fallback": {
+      "missing": "ffill",
+      "outlier": "mad_clip",
+      "smooth": "none",
+      "diff": 0,
+      "norm": "none"
+    }
+  },
+  "rifto_no_profile": {
+    "mse": 4.27044677734375,
+    "mae": 1.4894297122955322,
+    "smape": 0.17109374701976776,
+    "predictions_shape": [
+      13,
+      96
+    ],
+    "selected_spec": {
+      "missing": "ffill",
+      "outlier": "mad_clip",
+      "smooth": "none",
+      "diff": 0,
+      "norm": "none"
+    }
+  },
+  "rifto_no_consistency": {
+    "mse": 6.197937965393066,
+    "mae": 1.7538378238677979,
+    "smape": 0.19601178169250488,
+    "predictions_shape": [
+      13,
+      96
+    ],
+    "cluster_specs": {
+      "(2, 1, 0)": {
+        "missing": "linear",
+        "outlier": "iqr_repair",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "robust"
+      },
+      "(0, 1, 0)": {
+        "missing": "none",
+        "outlier": "mad_clip",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "standard"
+      },
+      "(1, 0, 0)": {
+        "missing": "linear",
+        "outlier": "none",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      },
+      "(2, 0, 0)": {
+        "missing": "seasonal",
+        "outlier": "none",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      }
+    }
+  },
+  "rifto_no_filter": {
+    "mse": 3.9080169200897217,
+    "mae": 1.4757367372512817,
+    "smape": 0.1711622178554535,
+    "predictions_shape": [
+      13,
+      96
+    ],
+    "cluster_specs": {
+      "(2, 1, 0)": {
+        "missing": "ffill",
+        "outlier": "iqr_repair",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "standard"
+      },
+      "(0, 1, 0)": {
+        "missing": "ffill",
+        "outlier": "iqr_repair",
+        "smooth": "ewma",
+        "diff": 0,
+        "norm": "none"
+      },
+      "(1, 0, 0)": {
+        "missing": "seasonal",
+        "outlier": "none",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      },
+      "(2, 0, 0)": {
+        "missing": "ffill",
+        "outlier": "mad_clip",
+        "smooth": "none",
+        "diff": 0,
+        "norm": "none"
+      }
+    }
+  }
+}

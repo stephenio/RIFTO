@@ -1,0 +1,228 @@
+from pathlib import Path
+import json
+import os
+import sys
+import types
+
+ROOT = Path(__file__).resolve().parents[1]
+KAIROS_ROOT = ROOT.parent / "Kairos"
+TATO_ROOT = ROOT.parent / "TATO"
+
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(KAIROS_ROOT))
+sys.path.insert(0, str(TATO_ROOT))
+
+import matplotlib.pyplot as plt
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+from torch.utils.data import Dataset, DataLoader
+
+from rifto.backbones import KairosConfig, KairosForecaster
+from rifto.transforms import PipelineSpec, TransformPipeline
+
+
+class ArrayWindowDataset(Dataset):
+    def __init__(self, contexts: np.ndarray, targets: np.ndarray):
+        self.contexts = contexts.astype(np.float32)
+        self.targets = targets.astype(np.float32)
+
+    def __len__(self):
+        return len(self.contexts)
+
+    def __getitem__(self, idx):
+        return idx, self.contexts[idx][:, None], self.targets[idx][:, None]
+
+
+def _load_shared(dataset_name: str):
+    path = ROOT / "data" / f"{dataset_name.lower()}_full_corrupted_shared.npz"
+    data = np.load(path)
+
+    train_scaler = StandardScaler()
+    train_scaler.mean_ = data["train_scaler_center"].reshape(-1)
+    train_scaler.scale_ = data["train_scaler_scale"].reshape(-1)
+    train_scaler.var_ = train_scaler.scale_ ** 2
+    train_scaler.n_features_in_ = 1
+
+    test_scaler = StandardScaler()
+    test_scaler.mean_ = data["test_scaler_center"].reshape(-1)
+    test_scaler.scale_ = data["test_scaler_scale"].reshape(-1)
+    test_scaler.var_ = test_scaler.scale_ ** 2
+    test_scaler.n_features_in_ = 1
+    return data, train_scaler, test_scaler
+
+
+def _scaled(x: np.ndarray, scaler: StandardScaler) -> np.ndarray:
+    return scaler.transform(x.reshape(-1, 1)).reshape(x.shape)
+
+
+def _official_best_params(dataset: str) -> dict:
+    path = ROOT / "results" / f"official_tato_kairos_corrupted_{dataset.lower()}" / "best.json"
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _predict_official_subset(dataset: str, contexts: np.ndarray, targets: np.ndarray, scaler: StandardScaler) -> np.ndarray:
+    os.chdir(TATO_ROOT)
+    from model.model_factory import ModelFactory
+    from pipeline.pipeline_factory import PipelineFactory
+
+    params = _official_best_params(dataset)
+    model = ModelFactory.load_model("Kairos-10m", device="cuda:0")
+    fake_trial = types.SimpleNamespace(params={k: v for k, v in params.items() if k in {
+        "inference_mode","clip_factor","trimmer_seq_l","inputer_detect_method","inputer_fill_method",
+        "denoiser_method","warper_method","differentiator_n","normalizer_method","normalizer_mode",
+        "sampler_factor","aligner_mode","aligner_method"
+    }})
+    pipeline = PipelineFactory.build_trial_pipeline_by_transformation_names(
+        fake_trial,
+        model,
+        ['trimmer', 'inputer', 'denoiser', 'warper', 'differentiator', 'normalizer', 'sampler', 'aligner'],
+        {'patch_len': 96, 'pred_len': 96, 'data_patch_len': 96, 'model_patch_len': 96},
+        None,
+        'test',
+    )
+    loader = DataLoader(ArrayWindowDataset(contexts, targets), batch_size=256)
+    pred, label = pipeline.predict(loader, scaler)
+    return np.mean((pred - label) ** 2, axis=(1, 2))
+
+
+def _predict_raw_subset(backbone: KairosForecaster, contexts: np.ndarray, targets: np.ndarray, scaler: StandardScaler) -> np.ndarray:
+    raw_spec = PipelineSpec("ffill", "none", "none", 0, "none")
+    return _predict_with_spec(backbone, raw_spec, contexts, targets, scaler)
+
+
+def _predict_with_spec(backbone: KairosForecaster, spec: PipelineSpec, contexts: np.ndarray, targets: np.ndarray, scaler: StandardScaler) -> np.ndarray:
+    preds = []
+    for start in range(0, len(contexts), 256):
+        batch = contexts[start : start + 256]
+        batch_preds = []
+        for x in batch:
+            pipe = TransformPipeline(spec)
+            z = pipe.transform_context(x)
+            p = backbone.forecast(z[None, :, None], pred_len=targets.shape[1])[0, :, 0]
+            batch_preds.append(pipe.invert_forecast(p))
+        preds.append(np.asarray(batch_preds, dtype=np.float32))
+    pred = np.concatenate(preds, axis=0)
+    pred = _scaled(pred, scaler)
+    label = _scaled(targets, scaler)
+    return np.mean((pred - label) ** 2, axis=1)
+
+
+def _candidate_bank():
+    return [
+        ("tato_global_anchor", PipelineSpec("seasonal", "none", "ewma", 0, "robust")),
+        ("fixed_robust_anchor", PipelineSpec("linear", "mad_clip", "ewma", 0, "robust")),
+        ("trimmed_clip_anchor_c025", PipelineSpec("none", "none", "none", 0, "none", trim_len=960, clip_factor=0.25)),
+        ("trimmed_clip_anchor_c020", PipelineSpec("none", "none", "none", 0, "none", trim_len=960, clip_factor=0.20)),
+        ("trimmed_clip_anchor_c030", PipelineSpec("none", "none", "none", 0, "none", trim_len=960, clip_factor=0.30)),
+        ("robust_trimmed_clip_anchor", PipelineSpec("linear", "mad_clip", "ewma", 0, "robust", trim_len=960, clip_factor=0.25)),
+    ]
+
+
+def _select_best(backbone, val_contexts, val_targets, train_scaler, candidates):
+    best_name, best_spec, best_score = None, None, None
+    for name, spec in candidates:
+        score = float(np.mean(_predict_with_spec(backbone, spec, val_contexts, val_targets, train_scaler)))
+        if best_score is None or score < best_score:
+            best_name, best_spec, best_score = name, spec, score
+    return best_name, best_spec, best_score
+
+
+def main() -> None:
+    dataset = "ETTm1"
+    data, train_scaler, test_scaler = _load_shared(dataset)
+    test_contexts = data["test_contexts"][:2048]
+    test_targets = data["test_targets"][:2048]
+    backbone = KairosForecaster(KairosConfig(batch_size=256))
+    base_mse = _predict_raw_subset(backbone, test_contexts, test_targets, test_scaler)
+
+    candidate_bank = _candidate_bank()
+
+    trial_budgets = [1, 2, 4, 6]
+    trial_mean = []
+    trial_median = []
+    fixed_samples = 32
+    val_contexts = data["train_contexts"][:fixed_samples]
+    val_targets = data["train_targets"][:fixed_samples]
+    for budget in trial_budgets:
+        print(f"Scalability trials budget {budget}", flush=True)
+        _, spec, _ = _select_best(backbone, val_contexts, val_targets, train_scaler, candidate_bank[:budget])
+        ours = _predict_with_spec(backbone, spec, test_contexts, test_targets, test_scaler)
+        promo = (base_mse - ours) / base_mse * 100.0
+        trial_mean.append(float(np.mean(promo)))
+        trial_median.append(float(np.median(promo)))
+
+    sample_sizes = [8, 16, 32, 64]
+    sample_mean = []
+    sample_median = []
+    fixed_budget = len(candidate_bank)
+    for size in sample_sizes:
+        print(f"Scalability sample size {size}", flush=True)
+        val_contexts = data["train_contexts"][:size]
+        val_targets = data["train_targets"][:size]
+        _, spec, _ = _select_best(backbone, val_contexts, val_targets, train_scaler, candidate_bank[:fixed_budget])
+        ours = _predict_with_spec(backbone, spec, test_contexts, test_targets, test_scaler)
+        promo = (base_mse - ours) / base_mse * 100.0
+        sample_mean.append(float(np.mean(promo)))
+        sample_median.append(float(np.median(promo)))
+
+    plt.rcParams.update({
+        "font.size": 11,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "xtick.labelsize": 10,
+        "ytick.labelsize": 10,
+        "legend.fontsize": 10,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+    })
+    fig, axes = plt.subplots(1, 2, figsize=(14.0, 4.3))
+    fig.subplots_adjust(bottom=0.18, wspace=0.22)
+
+    axes[0].plot(trial_budgets, trial_mean, marker="o", linewidth=2.0, color="#1f77b4", label="Mean %Promotion")
+    axes[0].plot(trial_budgets, trial_median, marker="o", linewidth=2.0, color="#8ecae6", label="Median %Promotion")
+    axes[0].fill_between(trial_budgets, trial_mean, trial_median, color="#cfe8f3", alpha=0.18)
+    axes[0].set_title("(a) Candidate-bank size", loc="left", fontweight="bold")
+    axes[0].set_xlabel("Number of candidate anchors")
+    axes[0].set_ylabel("MSE %Promotion")
+    axes[0].grid(True, linestyle="--", alpha=0.22)
+    axes[0].legend(frameon=False, loc="upper left")
+    axes[0].annotate(
+        f"best median = {max(trial_median):.1f}%",
+        xy=(trial_budgets[int(np.argmax(trial_median))], max(trial_median)),
+        xytext=(trial_budgets[-1] - 1.0, max(trial_median) - 2.1),
+        arrowprops=dict(arrowstyle="-|>", lw=0.9, color="#526d82"),
+        fontsize=8.5,
+        color="#526d82",
+    )
+
+    axes[1].plot(sample_sizes, sample_mean, marker="o", linewidth=2.0, color="#1f77b4", label="Mean %Promotion")
+    axes[1].plot(sample_sizes, sample_median, marker="o", linewidth=2.0, color="#8ecae6", label="Median %Promotion")
+    axes[1].fill_between(sample_sizes, sample_mean, sample_median, color="#cfe8f3", alpha=0.18)
+    axes[1].set_title("(b) Validation budget", loc="left", fontweight="bold")
+    axes[1].set_xlabel("Number of validation windows")
+    axes[1].set_ylabel("MSE %Promotion")
+    axes[1].grid(True, linestyle="--", alpha=0.22)
+    axes[1].legend(frameon=False, loc="center right")
+    plateau = sample_sizes[1]
+    axes[1].annotate(
+        "stable after a small\nvalidation budget",
+        xy=(plateau, sample_median[1]),
+        xytext=(plateau + 8, sample_median[1] - 2.2),
+        arrowprops=dict(arrowstyle="-|>", lw=0.9, color="#526d82"),
+        fontsize=8.5,
+        color="#526d82",
+        ha="left",
+    )
+
+    out_png = ROOT / "results" / "figure4_scalability.png"
+    out_pdf = ROOT / "results" / "figure4_scalability.pdf"
+    fig.savefig(out_png, dpi=220, bbox_inches="tight")
+    fig.savefig(out_pdf, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved: {out_png}")
+    print(f"Saved: {out_pdf}")
+
+
+if __name__ == "__main__":
+    main()
